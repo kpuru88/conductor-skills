@@ -1,16 +1,24 @@
 {
   "name": "diffusion_agent",
   "schemaVersion": 2,
-  "inputParameters": ["question", "max_iterations"],
+  "inputParameters": ["question", "max_iterations", "mcp_server"],
   "variables": { "messages": [], "final_response": "" },
   "tasks": [
+    {
+      "name": "discover_tools",
+      "taskReferenceName": "discover",
+      "type": "LIST_MCP_TOOLS",
+      "inputParameters": {
+        "mcpServer": "${workflow.input.mcp_server}"
+      }
+    },
     {
       "name": "init_messages",
       "taskReferenceName": "init_messages",
       "type": "SET_VARIABLE",
       "inputParameters": {
         "messages": [
-          {"role": "system", "message": "You are an agent powered by a diffusion LLM. Tools available: get_weather(city). Respond ONLY as JSON: {\"action\": \"call_tool\", \"tool\": \"get_weather\", \"args\": {...}} OR {\"action\": \"answer\", \"answer\": \"...\"}. Emit raw JSON with no markdown fences."},
+          {"role": "system", "message": "You are an agent powered by a diffusion LLM. Available tools (discovered from the MCP server): ${discover.output.tools}. Each turn respond ONLY as raw JSON, no markdown fences: {\"action\": \"call_tool\", \"method\": \"<one of the tool names above>\", \"arguments\": { ... }} to use a tool, OR {\"action\": \"answer\", \"answer\": \"...\"} when you have enough information."},
           {"role": "user", "message": "${workflow.input.question}"}
         ]
       }
@@ -50,15 +58,14 @@
           "decisionCases": {
             "call_tool": [
               {
-                "name": "call_weather",
-                "taskReferenceName": "call_weather",
-                "type": "HTTP",
+                "name": "call_tool",
+                "taskReferenceName": "call_tool",
+                "type": "CALL_MCP_TOOL",
                 "optional": true,
                 "inputParameters": {
-                  "http_request": {
-                    "uri": "https://wttr.in/${think.output.result.args.city}?format=j1",
-                    "method": "GET"
-                  }
+                  "mcpServer": "${workflow.input.mcp_server}",
+                  "method": "${think.output.result.method}",
+                  "arguments": "${think.output.result.arguments}"
                 }
               },
               {
@@ -67,8 +74,9 @@
                 "type": "JSON_JQ_TRANSFORM",
                 "inputParameters": {
                   "current": "${workflow.variables.messages}",
-                  "tool_result": "${call_weather.output.response.body}",
-                  "queryExpression": ".current + [{\"role\": \"assistant\", \"message\": \"Called get_weather.\"}, {\"role\": \"user\", \"message\": (\"Tool result: \" + (.tool_result | tojson))}]"
+                  "method": "${think.output.result.method}",
+                  "tool_result": "${call_tool.output.content}",
+                  "queryExpression": ".current + [{\"role\": \"assistant\", \"message\": (\"Called \" + .method + \".\")}, {\"role\": \"user\", \"message\": (\"Tool result: \" + (.tool_result | tojson))}]"
                 }
               },
               {
